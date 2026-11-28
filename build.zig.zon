@@ -3,16 +3,18 @@
     .version = "0.1.0",
 
     .fingerprint = 0xe47de285f344f37b,
-    .minimum_zig_version = "0.15.1",
+    .minimum_zig_version = "0.17.0",
 
     .dependencies = .{
-        .kernel = .{ .path = "kernel" },
-        .apps = .{ .path = "programs" },
+        .disklib = .{ .path = "./dependencies/image-builder" },
 
-        .module_lumiPCI = .{ .path = "modules/lumiPCI" },
-        .module_lumiATA = .{ .path = "modules/lumiATA" },
-        .module_lumiDisk = .{ .path = "modules/lumiDisk" },
-        .module_lumiFAT = .{ .path = "modules/lumiFAT" },
+        .kernel = .{ .path = "./kernel" },
+        .apps = .{ .path = "./programs" },
+
+        .module_lumiPCI = .{ .path = "./modules/lumiPCI" },
+        .module_lumiATA = .{ .path = "./modules/lumiATA" },
+        .module_lumiDisk = .{ .path = "./modules/lumiDisk" },
+        .module_lumiFAT = .{ .path = "./modules/lumiFAT" },
     },
 
     .paths = .{
