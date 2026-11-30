@@ -3,11 +3,12 @@ const Build = std.Build;
 const Step = Build.Step;
 const Target = std.Target;
 const builtin = @import("builtin");
+const Rope = std.ArrayList([]const u8);
 
 // imageBuilder dependences references
-const imageBuilder = @import("dependencies/image-builder/image-builder/main.zig");
-const MiB = imageBuilder.size_constants.MiB;
-const GPTr = imageBuilder.size_constants.GPT_reserved_sectors;
+const disklib = @import("disklib");
+const MiB = disklib.size_constants.MiB;
+const GPTr = disklib.size_constants.GPT_reserved_sectors;
 
 const Arch = Target.Cpu.Arch;
 
@@ -19,7 +20,6 @@ const Bootloader = enum { limine };
 var config: *Build.Module = undefined;
 
 pub fn build(b: *std.Build) void {
-    b.exe_dir = "zig-out/";
 
     const target_arch = b.option(TargetArch, "tarch", "Target archtecture (Default is host)") orelse switch (builtin.cpu.arch) {
         .x86_64 => .x86_64,
@@ -36,6 +36,7 @@ pub fn build(b: *std.Build) void {
     const cores = b.option(u8, "cores", "How much CPU cores the machine has") orelse 2;
 
     const use_gdb = b.option(bool, "useGDB", "use GDB for debugging") orelse false;
+    const smoke_timeout = b.option(u32, "smokeTimeout", "Seconds 'zig build smoke' waits for the kernel to boot (Default is 120)") orelse 120;
 
     // runtime configuration options
     const systemUsers = b.option([]const u8, "systemUsers", "Default system's users configuration");
@@ -84,10 +85,10 @@ pub fn build(b: *std.Build) void {
     switch (disk_layout) {
         .MBR => {
             const disk_total_size = disk_boot_size + disk_main_size + 65;
-            var disk = imageBuilder.addBuildDiskImage(b, .MBR, disk_total_size, null, "Anthragon.img");
+            var disk = disklib.addBuildDiskImage(b, .{ .out_path = "Anthragon.img", .layout = .MBR, .size = disk_total_size });
             disk.addGap(64); // limine bios-install needs this gap in MBR
-            disk.addPartition(.vFAT, "boot", "zig-out/disk/boot", disk_boot_size);
-            disk.addPartition(.vFAT, "main", "zig-out/disk/main", disk_main_size);
+            disk.addPartition(.{ .fs = .vFAT, .name = "boot", .size = disk_boot_size, .path = "zig-out/disk/boot" });
+            disk.addPartition(.{ .fs = .vFAT, .name = "main", .size = disk_main_size, .path = "zig-out/disk/main" });
 
             const bios_install = b.addSystemCommand(&.{
                 limine_exe,
@@ -95,20 +96,20 @@ pub fn build(b: *std.Build) void {
                 "zig-out/Anthragon.img",
             });
 
-            bios_install.step.dependOn(&disk.step);
+            disk_step = &disk.makeStep().step;
+            bios_install.step.dependOn(disk_step);
             install_disk.dependOn(&bios_install.step);
-            disk_step = &disk.step;
         },
 
         .GPT => {
-            const total_size = disk_boot_size + disk_main_size + GPTr;
-            var disk = imageBuilder.addBuildDiskImage(b, .GPT, total_size, "fadf1974-5373-4ac0-925a-7274169f1117", "Anthragon.img");
+            const disk_total_size = disk_boot_size + disk_main_size + GPTr;
+            var disk = disklib.addBuildDiskImage(b, .{ .out_path = "Anthragon.img", .layout = .GPT, .size = disk_total_size, .identifier = "fadf1974-5373-4ac0-925a-7274169f1117" });
 
-            disk.addPartitionWithIdentifier(.vFAT, "boot", "zig-out/disk/boot", disk_boot_size, "2da88725-18ea-4705-ab36-aad1be92e372");
-            disk.addPartitionWithIdentifier(.vFAT, "main", "zig-out/disk/main", disk_main_size, "79f1091e-22ed-4be0-8863-a68536572252");
+            disk.addPartition(.{ .fs = .vFAT, .name = "boot", .size = disk_boot_size, .identifier = "2da88725-18ea-4705-ab36-aad1be92e372", .path = "zig-out/disk/boot" });
+            disk.addPartition(.{ .fs = .vFAT, .name = "main", .size = disk_main_size, .identifier = "79f1091e-22ed-4be0-8863-a68536572252", .path = "zig-out/disk/main" });
 
-            install_disk.dependOn(&disk.step);
-            disk_step = &disk.step;
+            disk_step = &disk.makeStep().step;
+            install_disk.dependOn(disk_step);
         },
     }
 
@@ -118,10 +119,74 @@ pub fn build(b: *std.Build) void {
     disk_step.dependOn(apps_step);
 
     // Generate qemu args and run it
-    const Rope = std.ArrayList([]const u8);
+    const a = b.allocator;
+    var qemu_args = qemu_base_args(b, target_arch, target_bios, memory, cores);
+    defer qemu_args.deinit(a);
+
+    qemu_args.appendSlice(a, &.{ "-serial", "file:zig-out/stdout.txt" }) catch @panic("OOM");
+    qemu_args.appendSlice(a, &.{ "-serial", "file:zig-out/stderr.txt" }) catch @panic("OOM");
+
+    qemu_args.appendSlice(a, &.{ "-monitor", "mon:stdio" }) catch @panic("OOM");
+    qemu_args.appendSlice(a, &.{ "-display", "gtk,zoom-to-fit=on" }) catch @panic("OOM");
+
+    qemu_args.appendSlice(a, &.{ "-D", "zig-out/log.txt" }) catch @panic("OOM");
+    qemu_args.appendSlice(a, &.{ "-d", "int,mmu,fpu,cpu_reset,guest_errors,strace" }) catch @panic("OOM");
+    qemu_args.appendSlice(a, &.{"--no-reboot"}) catch @panic("OOM");
+    qemu_args.appendSlice(a, &.{"--no-shutdown"}) catch @panic("OOM");
+    //qemu_args.appendSlice(a, &.{"-trace", "*xhci*"}) catch @panic("OOM");
+    if (use_gdb) qemu_args.appendSlice(a, &.{ "-s", "-S" }) catch @panic("OOM");
+
+    qemu_args.appendSlice(a, &.{ "-qmp", "unix:qmp.socket,server,nowait" }) catch @panic("OOM");
+
+    const run_qemu = b.addSystemCommand(qemu_args.items);
+    const after_run = b.addSystemCommand(&.{ "bash", "afterrun.sh" });
+
+    // default (only build)
+    b.getInstallStep().dependOn(install_disk);
+
+    run_qemu.step.dependOn(b.getInstallStep());
+    after_run.step.dependOn(&run_qemu.step);
+
+    // build and run
+    const run_step = b.step("run", "Run the OS in qemu");
+    run_step.dependOn(&after_run.step);
+
+    // smoke test: boots the image headless and checks that the kernel reaches
+    // its idle state without a panic (see scripts/smoke.sh)
+    var smoke_args = qemu_base_args(b, target_arch, target_bios, memory, cores);
+    defer smoke_args.deinit(a);
+    smoke_args.appendSlice(a, &.{ "-serial", "file:zig-out/smoke/stdout.txt" }) catch @panic("OOM");
+    smoke_args.appendSlice(a, &.{ "-serial", "file:zig-out/smoke/stderr.txt" }) catch @panic("OOM");
+    smoke_args.appendSlice(a, &.{ "-display", "none" }) catch @panic("OOM");
+    smoke_args.appendSlice(a, &.{ "-monitor", "none" }) catch @panic("OOM");
+    smoke_args.appendSlice(a, &.{"--no-reboot"}) catch @panic("OOM");
+
+    const smoke_cmd = b.addSystemCommand(&.{
+        "bash",
+        "scripts/smoke.sh",
+        std.fmt.allocPrint(a, "{}", .{smoke_timeout}) catch @panic("OOM"),
+        "zig-out/smoke/stdout.txt",
+        "zig-out/smoke/stderr.txt",
+    });
+    smoke_cmd.addArgs(smoke_args.items);
+    smoke_cmd.step.dependOn(b.getInstallStep());
+
+    const smoke_step = b.step("smoke", "Boot the image headless in qemu and fail on kernel panic or timeout");
+    smoke_step.dependOn(&smoke_cmd.step);
+}
+
+/// qemu arguments that describe the machine (cpu, disk, firmware, smp, memory).
+/// Shared by `zig build run` and `zig build smoke`, which only differ in how
+/// they wire serial, display and monitor.
+fn qemu_base_args(
+    b: *std.Build,
+    target_arch: TargetArch,
+    target_bios: BiosMode,
+    memory: []const u8,
+    cores: u8,
+) Rope {
     var qemu_args: Rope = .empty;
     const a = b.allocator;
-    defer qemu_args.deinit(a);
 
     switch (target_arch) {
         .aarch64 => {
@@ -161,33 +226,7 @@ pub fn build(b: *std.Build) void {
     qemu_args.appendSlice(a, &.{ "-smp", std.fmt.allocPrint(b.allocator, "{}", .{cores}) catch unreachable }) catch @panic("OOM");
     qemu_args.appendSlice(a, &.{ "-m", memory }) catch @panic("OOM");
 
-    qemu_args.appendSlice(a, &.{ "-serial", "file:zig-out/stdout.txt" }) catch @panic("OOM");
-    qemu_args.appendSlice(a, &.{ "-serial", "file:zig-out/stderr.txt" }) catch @panic("OOM");
-
-    qemu_args.appendSlice(a, &.{ "-monitor", "mon:stdio" }) catch @panic("OOM");
-    qemu_args.appendSlice(a, &.{ "-display", "gtk,zoom-to-fit=on" }) catch @panic("OOM");
-
-    qemu_args.appendSlice(a, &.{ "-D", "zig-out/log.txt" }) catch @panic("OOM");
-    qemu_args.appendSlice(a, &.{ "-d", "int,mmu,fpu,cpu_reset,guest_errors,strace" }) catch @panic("OOM");
-    qemu_args.appendSlice(a, &.{"--no-reboot"}) catch @panic("OOM");
-    qemu_args.appendSlice(a, &.{"--no-shutdown"}) catch @panic("OOM");
-    //qemu_args.appendSlice(a, &.{"-trace", "*xhci*"}) catch @panic("OOM");
-    if (use_gdb) qemu_args.appendSlice(a, &.{ "-s", "-S" }) catch @panic("OOM");
-
-    qemu_args.appendSlice(a, &.{ "-qmp", "unix:qmp.socket,server,nowait" }) catch @panic("OOM");
-
-    const run_qemu = b.addSystemCommand(qemu_args.items);
-    const after_run = b.addSystemCommand(&.{ "bash", "afterrun.sh" });
-
-    // default (only build)
-    b.getInstallStep().dependOn(install_disk);
-
-    run_qemu.step.dependOn(b.getInstallStep());
-    after_run.step.dependOn(&run_qemu.step);
-
-    // build and run
-    const run_step = b.step("run", "Run the OS in qemu");
-    run_step.dependOn(&after_run.step);
+    return qemu_args;
 }
 
 fn install_bootloader(
@@ -274,14 +313,14 @@ fn install_kernel(
             .root_module = b.dependency("module_lumiPCI", .{ .tarch = arch, .builtin = true }).module("lumiPCI"),
             .use_llvm = true,
         });
-        kernel_exe.addObject(lumiPCI_obj);
+        kernel_exe.root_module.addObject(lumiPCI_obj);
 
         const lumiATA_obj = b.addObject(.{
             .name = "lumiATA",
             .root_module = b.dependency("module_lumiATA", .{ .tarch = arch, .builtin = true }).module("lumiATA"),
             .use_llvm = true,
         });
-        kernel_exe.addObject(lumiATA_obj);
+        kernel_exe.root_module.addObject(lumiATA_obj);
     }
 
     const lumiDisk_obj = b.addObject(.{
@@ -292,7 +331,7 @@ fn install_kernel(
         }).module("lumiDisk"),
         .use_llvm = true,
     });
-    kernel_exe.addObject(lumiDisk_obj);
+    kernel_exe.root_module.addObject(lumiDisk_obj);
 
     const lumiFAT_obj = b.addObject(.{
         .name = "lumiFAT",
@@ -302,7 +341,7 @@ fn install_kernel(
         }).module("lumiFAT"),
         .use_llvm = true,
     });
-    kernel_exe.addObject(lumiFAT_obj);
+    kernel_exe.root_module.addObject(lumiFAT_obj);
 
     const kernel_install = b.addInstallArtifact(kernel_exe, .{ .dest_dir = .{ .override = .{ .custom = path } } });
     return &kernel_install.step;
@@ -321,9 +360,9 @@ fn install_fs(
 
     const install_fs_step = addDummyStep(b, "Install File System Root");
 
-    install_fs_step.dependOn(addInstalDir(b, path ++ "/sys"));
-    install_fs_step.dependOn(addInstalDir(b, path ++ "/bin"));
-    install_fs_step.dependOn(addInstalDir(b, path ++ "/users"));
+    install_fs_step.dependOn(addInstallDir(b, path ++ "/sys"));
+    install_fs_step.dependOn(addInstallDir(b, path ++ "/bin"));
+    install_fs_step.dependOn(addInstallDir(b, path ++ "/users"));
 
     var files_to_write = b.addWriteFiles();
     install_fs_step.dependOn(&b.addInstallDirectory(.{
@@ -339,6 +378,7 @@ fn install_fs(
             perm: []const u8,
         };
         var users = std.ArrayList(User).empty;
+        defer users.deinit(b.allocator);
 
         var iterator = std.mem.splitScalar(u8, system_users, ',');
         while (iterator.peek()) |_| {
@@ -352,8 +392,8 @@ fn install_fs(
             }) catch unreachable;
         }
 
-        var filebuf = std.ArrayList(u8).empty;
-        const w = filebuf.writer(b.allocator);
+        var filebuf = std.Io.Writer.Allocating.init(b.allocator);
+        const w = &filebuf.writer;
 
         for (users.items) |i| {
             w.writeAll("[[user]]\n") catch unreachable;
@@ -362,14 +402,16 @@ fn install_fs(
             w.print("perm = '{s}'\n", .{i.perm}) catch unreachable;
             w.writeByte('\n') catch unreachable;
 
-            install_fs_step.dependOn(addInstalDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/.config", .{ path, i.name }) catch unreachable));
-            install_fs_step.dependOn(addInstalDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/.local", .{ path, i.name }) catch unreachable));
-            install_fs_step.dependOn(addInstalDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/downloads", .{ path, i.name }) catch unreachable));
-            install_fs_step.dependOn(addInstalDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/documents", .{ path, i.name }) catch unreachable));
+            install_fs_step.dependOn(addInstallDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/.config", .{ path, i.name }) catch unreachable));
+            install_fs_step.dependOn(addInstallDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/.local", .{ path, i.name }) catch unreachable));
+            install_fs_step.dependOn(addInstallDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/downloads", .{ path, i.name }) catch unreachable));
+            install_fs_step.dependOn(addInstallDir(b, std.fmt.allocPrint(b.allocator, "{s}/users/{s}/documents", .{ path, i.name }) catch unreachable));
         }
 
-        users.deinit(b.allocator);
-        _ = files_to_write.add("sys/users.toml", filebuf.items);
+        const data = filebuf.toOwnedSlice() catch @panic("OOM");
+        defer b.allocator.free(data);
+
+        _ = files_to_write.add("sys/users.toml", data);
     }
 
     return install_fs_step;
@@ -395,11 +437,12 @@ fn install_apps(
 }
 
 fn addDummyStep(b: *Build, name: []const u8) *Step {
-    const step = b.allocator.create(Step) catch unreachable;
-    step.* = Step.init(.{ .id = .custom, .name = name, .owner = b });
-    return step;
+    return b.step(name, "");
 }
-fn addInstalDir(b: *Build, path: []const u8) *Step {
-    const dest = std.fs.path.join(b.allocator, &.{ b.install_path, path }) catch @panic("OOM");
-    return &b.addSystemCommand(&.{ "mkdir", "-p", dest }).step;
+fn addInstallDir(b: *Build, path: []const u8) *Step {
+    // addInstallDirectory com um diretório vazio não cria o destino;
+    // mkdir -p cria de fato (caminho resolvido a partir do install prefix).
+    const mkdir = b.addSystemCommand(&.{ "mkdir", "-p" });
+    mkdir.addFileArg(b.graph.path(.install_prefix, path));
+    return &mkdir.step;
 }

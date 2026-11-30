@@ -9,6 +9,12 @@
         .kernel = .{ .path = "kernel" },
         .apps = .{ .path = "programs" },
 
+        // image-builder: `image_builder` é importado pelo build.zig;
+        // `disklib_exe` é pedido por image_builder.makeStep() através do
+        // build do projeto raiz, por isso precisa estar declarado aqui também.
+        .disklib = .{ .path = "dependencies/image-builder" },
+        .disklib_exe = .{ .path = "dependencies/image-builder/disklib" },
+
         .module_lumiPCI = .{ .path = "modules/lumiPCI" },
         .module_lumiATA = .{ .path = "modules/lumiATA" },
         .module_lumiDisk = .{ .path = "modules/lumiDisk" },
