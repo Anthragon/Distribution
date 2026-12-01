@@ -3,22 +3,20 @@
     .version = "0.1.0",
 
     .fingerprint = 0xe47de285f344f37b,
-    .minimum_zig_version = "0.15.1",
+    .minimum_zig_version = "0.17.0",
 
     .dependencies = .{
-        .kernel = .{ .path = "kernel" },
-        .apps = .{ .path = "programs" },
+        .disklib = .{ .path = "./dependencies/image-builder" },
+        // makeStep() do image-builder resolve esta dependência contra o pacote raiz
+        .disklib_exe = .{ .path = "./dependencies/image-builder/disklib" },
 
-        // image-builder: `image_builder` é importado pelo build.zig;
-        // `disklib_exe` é pedido por image_builder.makeStep() através do
-        // build do projeto raiz, por isso precisa estar declarado aqui também.
-        .disklib = .{ .path = "dependencies/image-builder" },
-        .disklib_exe = .{ .path = "dependencies/image-builder/disklib" },
+        .kernel = .{ .path = "./kernel" },
+        .apps = .{ .path = "./programs" },
 
-        .module_lumiPCI = .{ .path = "modules/lumiPCI" },
-        .module_lumiATA = .{ .path = "modules/lumiATA" },
-        .module_lumiDisk = .{ .path = "modules/lumiDisk" },
-        .module_lumiFAT = .{ .path = "modules/lumiFAT" },
+        .module_lumiPCI = .{ .path = "./modules/lumiPCI" },
+        .module_lumiATA = .{ .path = "./modules/lumiATA" },
+        .module_lumiDisk = .{ .path = "./modules/lumiDisk" },
+        .module_lumiFAT = .{ .path = "./modules/lumiFAT" },
     },
 
     .paths = .{
