@@ -18,6 +18,11 @@ SECTIONS {
     }
 
     .data : ALIGN(4K) {
+        /* .got is written by the linker/loader, so it must live with the RW data.
+           Left as an orphan it lands right after .rodata, in the same page as a
+           read-only segment, and Limine refuses to load the ELF. */
+        *(.got)
+        *(.got.plt)
         *(.data*)
         *(.ldata*)
     }

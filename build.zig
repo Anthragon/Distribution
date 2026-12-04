@@ -26,6 +26,10 @@ pub fn build(b: *std.Build) void {
         .aarch64 => .aarch64,
         else => std.debug.panic("System not implemented to host archtectore {s}!", .{@tagName(builtin.cpu.arch)}),
     };
+    // -Doptimize=<Debug|ReleaseSafe|ReleaseFast|ReleaseSmall> or --release=<safe|fast|small>.
+    // It has to be declared here and forwarded to every dependency: -Doptimize is a
+    // per-package option, so without this the root rejects it ("invalid option").
+    const optimize = b.standardOptimizeOption(.{});
     const target_bldr = b.option(Bootloader, "bootloader", "Desired bootloader (Default is Limine)") orelse .limine;
 
     const target_bios = b.option(BiosMode, "biosMode", "BIOS or UEFI (Default is BIOS)") orelse .bios;
@@ -57,7 +61,7 @@ pub fn build(b: *std.Build) void {
 
     // boot partition
     const bootloader_step = install_bootloader(b, "disk/boot/", arch, target_bios, target_bldr);
-    const kernel_step = install_kernel(b, "disk/boot/", arch, target_bios, target_bldr);
+    const kernel_step = install_kernel(b, "disk/boot/", arch, target_bios, target_bldr, optimize);
 
     // main partition
     const fs_step = install_fs(
@@ -70,7 +74,7 @@ pub fn build(b: *std.Build) void {
     );
 
     // apps
-    const apps_step = install_apps(b, "disk/main/bin");
+    const apps_step = install_apps(b, "disk/main/bin", optimize);
 
     // generate disk image
     const install_disk = addDummyStep(b, "Install Disk Image");
@@ -287,6 +291,7 @@ fn install_kernel(
     arch: Arch,
     bios: BiosMode,
     bldr: Bootloader,
+    optimize: std.builtin.OptimizeMode,
 ) *Step {
     _ = bios;
     _ = bldr;
@@ -297,7 +302,7 @@ fn install_kernel(
         else => unreachable,
     };
 
-    const kernel_module = b.dependency("kernel", .{ .tarch = arch }).module("kernel");
+    const kernel_module = b.dependency("kernel", .{ .tarch = arch, .optimize = optimize }).module("kernel");
     kernel_module.addImport("config", config);
     const kernel_exe = b.addExecutable(.{
         .name = "kernel",
@@ -310,14 +315,14 @@ fn install_kernel(
     if (arch.isX86()) {
         const lumiPCI_obj = b.addObject(.{
             .name = "lumiPCI",
-            .root_module = b.dependency("module_lumiPCI", .{ .tarch = arch, .builtin = true }).module("lumiPCI"),
+            .root_module = b.dependency("module_lumiPCI", .{ .tarch = arch, .builtin = true, .optimize = optimize }).module("lumiPCI"),
             .use_llvm = true,
         });
         kernel_exe.root_module.addObject(lumiPCI_obj);
 
         const lumiATA_obj = b.addObject(.{
             .name = "lumiATA",
-            .root_module = b.dependency("module_lumiATA", .{ .tarch = arch, .builtin = true }).module("lumiATA"),
+            .root_module = b.dependency("module_lumiATA", .{ .tarch = arch, .builtin = true, .optimize = optimize }).module("lumiATA"),
             .use_llvm = true,
         });
         kernel_exe.root_module.addObject(lumiATA_obj);
@@ -328,6 +333,7 @@ fn install_kernel(
         .root_module = b.dependency("module_lumiDisk", .{
             .tarch = arch,
             .builtin = true,
+            .optimize = optimize,
         }).module("lumiDisk"),
         .use_llvm = true,
     });
@@ -338,6 +344,7 @@ fn install_kernel(
         .root_module = b.dependency("module_lumiFAT", .{
             .tarch = arch,
             .builtin = true,
+            .optimize = optimize,
         }).module("lumiFAT"),
         .use_llvm = true,
     });
@@ -419,9 +426,10 @@ fn install_fs(
 fn install_apps(
     b: *std.Build,
     comptime path: []const u8,
+    optimize: std.builtin.OptimizeMode,
 ) *Step {
     const install_apps_step = addDummyStep(b, "Install Applications");
-    const apps = b.dependency("apps", .{});
+    const apps = b.dependency("apps", .{ .optimize = optimize });
 
     const artifacts = [_]*Step.Compile{
         apps.artifact("helloworld"),
